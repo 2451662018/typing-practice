@@ -1,0 +1,1012 @@
+"use strict";
+
+const $ = (s) => document.querySelector(s);
+
+// 旧版 localStorage 键名迁移(2026-07 改名前为 ziliu-*)
+for (const key of ["theme", "durations", "duration-sel"]) {
+  const oldVal = localStorage.getItem("ziliu-" + key);
+  if (oldVal !== null && localStorage.getItem("tp-" + key) === null) {
+    localStorage.setItem("tp-" + key, oldVal);
+  }
+  if (oldVal !== null) localStorage.removeItem("ziliu-" + key);
+}
+
+async function api(path, opt) {
+  const r = await fetch(path, opt);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+  return d;
+}
+
+function postJSON(path, obj) {
+  return api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(obj),
+  });
+}
+
+/* ================= 主题 ================= */
+
+const themeBtn = $("#themeBtn");
+const darkMedia = matchMedia("(prefers-color-scheme: dark)");
+
+function effectiveTheme() {
+  const saved = localStorage.getItem("tp-theme");
+  if (saved) return saved;
+  return darkMedia.matches ? "dark" : "light";
+}
+
+function renderTheme() {
+  const saved = localStorage.getItem("tp-theme");
+  if (saved) document.documentElement.dataset.theme = saved;
+  else delete document.documentElement.dataset.theme;
+  themeBtn.textContent = effectiveTheme() === "dark" ? "浅色" : "深色";
+}
+
+themeBtn.addEventListener("click", () => {
+  localStorage.setItem("tp-theme", effectiveTheme() === "dark" ? "light" : "dark");
+  renderTheme();
+});
+darkMedia.addEventListener("change", renderTheme);
+renderTheme();
+
+/* ================= 视图切换 ================= */
+
+const VIEWS = ["home", "preview", "practice", "history"];
+function show(name) {
+  for (const v of VIEWS) $("#view-" + v).classList.toggle("hidden", v !== name);
+  $("#navHome").classList.toggle("active", name === "home" || name === "preview");
+  $("#navHistory").classList.toggle("active", name === "history");
+  window.scrollTo(0, 0);
+}
+
+$("#navHome").addEventListener("click", () => { loadMaterials(); show("home"); });
+$("#navHistory").addEventListener("click", () => { loadHistory(); show("history"); });
+
+/* ================= 文本清洗(本地确定性规则) ================= */
+
+const CJK_RE = /[㐀-䶿一-鿿豈-﫿　-〿＀-￯]/;
+
+function isChineseLine(s) {
+  const chars = Array.from(s.replace(/\s/g, ""));
+  if (!chars.length) return false;
+  let z = 0;
+  for (const c of chars) if (CJK_RE.test(c)) z++;
+  // 技术文章里中文行常夹带英文术语,占比阈值放宽;纯代码/纯英文行仍会被滤掉
+  return (z >= 4 && z / chars.length >= 0.25) || z >= 15;
+}
+
+function smartJoin(parts) {
+  let out = "";
+  for (const p of parts) {
+    if (!out) { out = p; continue; }
+    const a = out[out.length - 1];
+    const b = p[0];
+    out += (CJK_RE.test(a) || CJK_RE.test(b)) ? p : " " + p;
+  }
+  return out;
+}
+
+function cleanText(raw, onlyZh) {
+  let t = String(raw || "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[​‌‍﻿]/g, "");
+
+  // 围栏代码块、残留 HTML
+  t = t.replace(/```[\s\S]*?(```|$)/g, "\n");
+  t = t.replace(/~~~[\s\S]*?(~~~|$)/g, "\n");
+  t = t.replace(/<style[\s\S]*?<\/style>/gi, "\n");
+  t = t.replace(/<script[\s\S]*?<\/script>/gi, "\n");
+  t = t.replace(/<[^>\n]{0,300}>/g, "");
+
+  // Markdown 图片 / 链接
+  t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
+  t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  t = t.replace(/\[([^\]]*)\]\[[^\]]*\]/g, "$1");
+
+  const lines = t.split("\n").map((line) => {
+    let s = line.trim();
+    s = s.replace(/^#{1,6}\s+/, "");            // 标题
+    s = s.replace(/^>+\s?/, "");                 // 引用
+    s = s.replace(/^([-*+]|\d{1,3}[.、)])\s+/, ""); // 列表
+    s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
+    s = s.replace(/__([^_]+)__/g, "$1");
+    s = s.replace(/\*([^*]+)\*/g, "$1");
+    s = s.replace(/(^|\s)_([^_]+)_(?=\s|$)/g, "$1$2");
+    s = s.replace(/`([^`]*)`/g, "$1");
+    s = s.replace(/https?:\/\/[^\s)>\]},。;、"']+/g, ""); // 裸 URL
+    s = s.replace(/\|/g, " ");                   // 表格竖线
+    s = s.replace(/[ \t]{2,}/g, " ").trim();
+    return s;
+  });
+
+  const kept = [];
+  for (const s of lines) {
+    if (!s) { kept.push(""); continue; }
+    if (/^[-=_*·•~+:\s]{3,}$/.test(s)) continue; // 分隔线 / 表格分隔行
+    if (onlyZh && !isChineseLine(s)) continue;
+    kept.push(s);
+  }
+
+  // 组段:连续非空行合为一段
+  const paras = [];
+  let cur = [];
+  for (const s of kept) {
+    if (s) cur.push(s);
+    else if (cur.length) { paras.push(smartJoin(cur)); cur = []; }
+  }
+  if (cur.length) paras.push(smartJoin(cur));
+  return paras.join("\n");
+}
+
+function charCount(s) {
+  return Array.from(String(s).replace(/\s/g, "")).length;
+}
+
+/* ================= 首页:新建素材 ================= */
+
+document.querySelectorAll(".tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+    $("#pane-url").classList.toggle("hidden", tab.dataset.tab !== "url");
+    $("#pane-paste").classList.toggle("hidden", tab.dataset.tab !== "paste");
+    $("#intakeError").classList.add("hidden");
+  });
+});
+
+function intakeError(msg) {
+  const el = $("#intakeError");
+  el.textContent = msg;
+  el.classList.toggle("hidden", !msg);
+}
+
+$("#fetchBtn").addEventListener("click", async () => {
+  const url = $("#urlInput").value.trim();
+  if (!url) { intakeError("请先粘贴文章链接"); return; }
+  const btn = $("#fetchBtn");
+  btn.disabled = true;
+  btn.textContent = "抓取中…";
+  intakeError("");
+  try {
+    const d = await postJSON("/api/fetch", { url });
+    openPreview(d.title || "未命名素材", d.text);
+  } catch (e) {
+    intakeError(e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "抓取正文";
+  }
+});
+
+$("#cleanBtn").addEventListener("click", () => {
+  const raw = $("#pasteInput").value;
+  if (!raw.trim()) { intakeError("请先粘贴文本"); return; }
+  intakeError("");
+  const firstLine = (cleanText(raw, false).split("\n")[0] || "").slice(0, 20);
+  openPreview(firstLine || "粘贴素材", raw);
+});
+
+/* ================= 预览与清洗 ================= */
+
+let previewState = { raw: "", title: "" };
+
+function openPreview(title, raw) {
+  previewState = { raw, title };
+  $("#titleInput").value = title;
+  $("#prevError").classList.add("hidden");
+  runClean();
+  show("preview");
+}
+
+function runClean() {
+  $("#previewText").value = cleanText(previewState.raw, $("#zhOnly").checked);
+  updatePrevCount();
+}
+
+function updatePrevCount() {
+  $("#prevCount").textContent = "共 " + charCount($("#previewText").value) + " 字";
+}
+
+$("#zhOnly").addEventListener("change", runClean);
+$("#previewText").addEventListener("input", updatePrevCount);
+$("#prevBack").addEventListener("click", () => show("home"));
+
+function prevError(msg) {
+  const el = $("#prevError");
+  el.textContent = msg;
+  el.classList.toggle("hidden", !msg);
+}
+
+$("#aiBtn").addEventListener("click", async () => {
+  const btn = $("#aiBtn");
+  btn.disabled = true;
+  btn.textContent = "清洗中…";
+  prevError("");
+  try {
+    const d = await postJSON("/api/ai-clean", { text: $("#previewText").value });
+    $("#previewText").value = d.text;
+    updatePrevCount();
+  } catch (e) {
+    prevError(e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "AI 深度清洗";
+  }
+});
+
+$("#saveBtn").addEventListener("click", async () => {
+  const title = $("#titleInput").value.trim() || "未命名素材";
+  const text = $("#previewText").value.trim();
+  if (!text) { prevError("素材内容为空"); return; }
+  prevError("");
+  try {
+    await postJSON("/api/materials", { title, text });
+    await loadMaterials();
+    show("home");
+  } catch (e) {
+    prevError(e.message);
+  }
+});
+
+$("#practiceNowBtn").addEventListener("click", () => {
+  const text = $("#previewText").value.trim();
+  if (!text) { prevError("素材内容为空"); return; }
+  openStartDialog({
+    title: $("#titleInput").value.trim() || "未命名素材",
+    text,
+    matId: null,
+    progress: null,
+  });
+});
+
+/* ================= 素材库 ================= */
+
+async function loadMaterials() {
+  const list = $("#matList");
+  list.innerHTML = "";
+  let items = [];
+  try {
+    items = (await api("/api/materials")).items;
+  } catch (e) {
+    $("#libCount").textContent = "加载失败:" + e.message;
+    return;
+  }
+  $("#libCount").textContent = items.length ? items.length + " 篇" : "";
+  $("#matEmpty").classList.toggle("hidden", items.length > 0);
+  for (const it of items) {
+    const row = document.createElement("div");
+    row.className = "mat-item";
+
+    const info = document.createElement("div");
+    info.className = "mat-info";
+    const h = document.createElement("h3");
+    h.textContent = it.title;
+    const p = document.createElement("p");
+    p.textContent = it.chars + " 字 · " + it.preview;
+    info.append(h, p);
+
+    const prog = it.progress && it.progress.pos > 0 && it.progress.pos < it.progress.total
+      ? it.progress : null;
+    if (prog) {
+      const pct = Math.round((prog.pos / prog.total) * 100);
+      const wrap = document.createElement("div");
+      wrap.className = "mat-progress";
+      wrap.innerHTML = '<span class="bar"><i style="width:' + pct + '%"></i></span>' +
+        "<em>已练至 " + pct + "%(第 " + prog.pos + " 字)</em>";
+      info.appendChild(wrap);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "mat-actions";
+    const goBtn = document.createElement("button");
+    goBtn.className = "btn primary small";
+    goBtn.textContent = prog ? "继续练" : "开练";
+    goBtn.addEventListener("click", async () => {
+      try {
+        const d = await api("/api/materials/" + encodeURIComponent(it.id));
+        openStartDialog({ title: d.title, text: d.text, matId: it.id, progress: prog });
+      } catch (e) {
+        alert(e.message);
+      }
+    });
+    const delBtn = document.createElement("button");
+    delBtn.className = "btn small danger";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", async () => {
+      if (!confirm("删除「" + it.title + "」?素材文件将被移除。")) return;
+      try {
+        await api("/api/materials/" + encodeURIComponent(it.id), { method: "DELETE" });
+        await loadMaterials();
+      } catch (e) {
+        alert(e.message);
+      }
+    });
+    actions.append(goBtn, delBtn);
+
+    row.append(info, actions);
+    list.appendChild(row);
+  }
+}
+
+/* ================= 开练设置(计时 + 接续进度) ================= */
+
+const DEFAULT_DURATIONS = [2, 5, 10, 15];
+let pendingStart = null; // {title, text, matId, progress, flatLen}
+
+function getDurations() {
+  try {
+    const arr = JSON.parse(localStorage.getItem("tp-durations"));
+    if (Array.isArray(arr)) {
+      const clean = arr.map(Number).filter((n) => n >= 1 && n <= 120);
+      return [...new Set(clean)].sort((a, b) => a - b);
+    }
+  } catch (e) { /* 忽略,回落默认 */ }
+  return DEFAULT_DURATIONS.slice();
+}
+
+function setDurations(arr) {
+  localStorage.setItem("tp-durations", JSON.stringify(arr));
+}
+
+function getSelectedDuration() {
+  const v = Number(localStorage.getItem("tp-duration-sel") || 0);
+  return v > 0 && getDurations().includes(v) ? v : 0; // 0 = 不限时
+}
+
+function selectDuration(v) {
+  localStorage.setItem("tp-duration-sel", String(v));
+  renderDurChips();
+}
+
+function renderDurChips() {
+  const box = $("#durChips");
+  box.innerHTML = "";
+  const sel = getSelectedDuration();
+
+  const free = document.createElement("span");
+  free.className = "chip" + (sel === 0 ? " active" : "");
+  free.textContent = "不限时";
+  free.addEventListener("click", () => selectDuration(0));
+  box.appendChild(free);
+
+  for (const m of getDurations()) {
+    const chip = document.createElement("span");
+    chip.className = "chip" + (sel === m ? " active" : "");
+    chip.append(document.createTextNode(m + " 分钟"));
+    const x = document.createElement("span");
+    x.className = "chip-x";
+    x.textContent = "×";
+    x.title = "删除该选项";
+    x.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setDurations(getDurations().filter((n) => n !== m));
+      if (getSelectedDuration() === m) localStorage.setItem("tp-duration-sel", "0");
+      renderDurChips();
+    });
+    chip.appendChild(x);
+    chip.addEventListener("click", () => selectDuration(m));
+    box.appendChild(chip);
+  }
+
+  const add = document.createElement("span");
+  add.className = "chip chip-add-btn";
+  add.textContent = "+ 自定义";
+  add.addEventListener("click", () => {
+    $("#durAddRow").classList.toggle("hidden");
+    $("#durAddInput").focus();
+  });
+  box.appendChild(add);
+}
+
+$("#durAddOk").addEventListener("click", () => {
+  const v = Math.round(Number($("#durAddInput").value));
+  if (!(v >= 1 && v <= 120)) return;
+  setDurations([...new Set([...getDurations(), v])].sort((a, b) => a - b));
+  $("#durAddInput").value = "";
+  $("#durAddRow").classList.add("hidden");
+  selectDuration(v);
+});
+
+$("#durAddInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("#durAddOk").click();
+});
+
+function flatLenOf(text) {
+  return Array.from(
+    text.split(/\n+/).map((s) => s.trim()).filter(Boolean).join("")
+  ).length;
+}
+
+function renderResumeChips() {
+  const box = $("#resumeChips");
+  box.innerHTML = "";
+  if (!pendingStart || !pendingStart.progress) return;
+  const prog = pendingStart.progress;
+  const mk = (label, val) => {
+    const c = document.createElement("span");
+    c.className = "chip" + (pendingStart.resume === val ? " active" : "");
+    c.textContent = label;
+    c.addEventListener("click", () => {
+      pendingStart.resume = val;
+      renderResumeChips();
+    });
+    box.appendChild(c);
+  };
+  mk("接续上次(第 " + (prog.pos + 1) + " 字起,剩余 " + (pendingStart.flatLen - prog.pos) + " 字)", true);
+  mk("从头开始", false);
+}
+
+function openStartDialog({ title, text, matId, progress }) {
+  const flatLen = flatLenOf(text);
+  if (!flatLen) { alert("素材内容为空"); return; }
+  // 进度必须和当前文本吻合才可接续
+  const prog = progress && progress.total === flatLen &&
+    progress.pos > 0 && progress.pos < flatLen ? progress : null;
+  pendingStart = { title, text, matId, progress: prog, flatLen, resume: !!prog };
+
+  $("#sdTitle").textContent = title;
+  $("#sdMeta").textContent = "共 " + flatLen + " 字";
+  $("#sdResumeBlock").classList.toggle("hidden", !prog);
+  renderResumeChips();
+  $("#sdHint").textContent = matId
+    ? "计时从第一个字上屏开始;未打完时进度会自动保留,下次可接续。"
+    : "计时从第一个字上屏开始;未保存到素材库的文本不会保留进度。";
+  $("#durAddRow").classList.add("hidden");
+  renderDurChips();
+  $("#startDlg").classList.remove("hidden");
+}
+
+$("#sdCancel").addEventListener("click", () => {
+  $("#startDlg").classList.add("hidden");
+  pendingStart = null;
+  // 从结算面板的「再练一遍」进来又取消:回素材库,不留在已结束的练习页
+  if (P && P.done) {
+    loadMaterials();
+    show("home");
+  }
+});
+
+$("#sdStart").addEventListener("click", () => {
+  if (!pendingStart) return;
+  const ps = pendingStart;
+  const startPos = ps.progress && ps.resume ? ps.progress.pos : 0;
+  const limitMin = getSelectedDuration();
+  $("#startDlg").classList.add("hidden");
+  startPractice(ps.title, ps.text, {
+    matId: ps.matId,
+    startPos,
+    limitMin: limitMin > 0 ? limitMin : null,
+  });
+});
+
+/* ================= 打字练习引擎 =================
+
+   核心原则:
+   - 隐藏 textarea 持有整段持久输入缓冲,从不在练习中清空,退格天然可用;
+   - 拼音 composition 过程中(compositionstart 到 compositionend)不做任何
+     比对与统计,只处理最终上屏文本;
+   - 每次同步与目标文本按位置(码点)对照,错字在目标字下方回显。      */
+
+const ta = $("#hidta");
+const ptext = $("#ptext");
+const pbox = $("#pbox");
+
+let P = null; // 当前练习状态
+
+// 从整篇段落中切出 startPos(按码点)之后的剩余段落
+function sliceParas(paragraphs, startPos) {
+  const out = [];
+  let remain = startPos;
+  for (const para of paragraphs) {
+    const arr = Array.from(para);
+    if (remain >= arr.length) { remain -= arr.length; continue; }
+    out.push(remain > 0 ? arr.slice(remain).join("") : para);
+    remain = 0;
+  }
+  return out;
+}
+
+function startPractice(title, text, opts) {
+  const { matId = null, startPos = 0, limitMin = null } = opts || {};
+  const allParas = text.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  const fullLen = Array.from(allParas.join("")).length;
+  const pos = startPos > 0 && startPos < fullLen ? startPos : 0;
+  const paragraphs = sliceParas(allParas, pos);
+  const FLAT = Array.from(paragraphs.join(""));
+  if (!FLAT.length) { alert("素材内容为空"); return; }
+
+  if (P && P.timer) clearInterval(P.timer);
+  P = {
+    title, text, paragraphs, FLAT,
+    matId, startPos: pos, fullLen,
+    limitMs: limitMin ? limitMin * 60000 : null,
+    planned: limitMin || null,
+    cells: [],
+    states: new Array(FLAT.length).fill("p"), // p 未打 / o 正确 / b 错误
+    prevArr: [],
+    correct: 0,
+    everTyped: 0,
+    start: null,
+    timer: null,
+    done: false,
+    composing: false,
+    cursor: -1,
+    recordSaved: false,
+    result: null,
+    endPos: pos,
+  };
+
+  $("#pTitle").textContent = title;
+  const modeParts = [];
+  if (P.limitMs) modeParts.push("定时 " + limitMin + " 分钟");
+  if (pos > 0) modeParts.push("从第 " + (pos + 1) + " 字继续");
+  $("#pMode").textContent = modeParts.join(" · ");
+  $("#stTimeLabel").textContent = P.limitMs ? "剩余" : "用时";
+  buildPracticeDom();
+  ta.value = "";
+  $("#stSpeed").textContent = "0";
+  $("#stAcc").textContent = "100%";
+  $("#stTime").textContent = P.limitMs ? fmtTime(P.limitMs) : "0:00";
+  $("#stProg").textContent = pos + "/" + fullLen;
+  $("#settle").classList.add("hidden");
+  hideEcho();
+  show("practice");
+  setCursor(0);
+  pbox.scrollTop = 0;
+  ta.focus();
+}
+
+function buildPracticeDom() {
+  ptext.innerHTML = "";
+  P.cells = [];
+  const frag = document.createDocumentFragment();
+  for (const para of P.paragraphs) {
+    const pEl = document.createElement("p");
+    pEl.className = "line";
+    for (const ch of para) {
+      const cell = document.createElement("span");
+      cell.className = "cell";
+      const t = document.createElement("span");
+      t.className = "t";
+      t.textContent = ch;
+      const u = document.createElement("span");
+      u.className = "u";
+      cell.append(t, u);
+      pEl.appendChild(cell);
+      P.cells.push({ cell, u });
+    }
+    frag.appendChild(pEl);
+  }
+  ptext.appendChild(frag);
+}
+
+function paint(i, state, uChar) {
+  const c = P.cells[i];
+  if (!c) return;
+  c.cell.classList.toggle("ok", state === "o");
+  c.cell.classList.toggle("bad", state === "b");
+  c.u.textContent = uChar || "";
+}
+
+function setCursor(idx) {
+  if (P.cursor >= 0 && P.cells[P.cursor]) P.cells[P.cursor].cell.classList.remove("cursor");
+  P.cursor = idx;
+  const cell = P.cells[idx];
+  if (cell) cell.cell.classList.add("cursor");
+  // 让隐藏输入框跟随光标,使输入法候选窗出现在正在打的位置附近
+  const ref = P.cells[Math.min(idx, P.cells.length - 1)];
+  if (ref) {
+    ta.style.left = ref.cell.offsetLeft + "px";
+    ta.style.top = ref.cell.offsetTop + "px";
+    ref.cell.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function sync() {
+  if (!P || P.done) return;
+  let raw = ta.value;
+  if (/[\r\n]/.test(raw)) {
+    raw = raw.replace(/[\r\n]+/g, "");
+    ta.value = raw;
+  }
+  let VAL = Array.from(raw);
+  if (VAL.length > P.FLAT.length) {
+    VAL = VAL.slice(0, P.FLAT.length);
+    ta.value = VAL.join("");
+  }
+
+  const prev = P.prevArr;
+  let pre = 0;
+  while (pre < prev.length && pre < VAL.length && prev[pre] === VAL[pre]) pre++;
+
+  // 上屏过的字符数:每次新增(含改错后重打)都累计,退格不回退
+  P.everTyped += Math.max(0, VAL.length - pre);
+
+  if (P.start === null && VAL.length > 0) {
+    P.start = performance.now();
+    P.timer = setInterval(updateStats, 250);
+  }
+
+  const to = Math.max(prev.length, VAL.length);
+  for (let i = pre; i < to && i < P.FLAT.length; i++) {
+    const ns = i < VAL.length ? (VAL[i] === P.FLAT[i] ? "o" : "b") : "p";
+    if (P.states[i] !== ns) {
+      if (P.states[i] === "o") P.correct--;
+      if (ns === "o") P.correct++;
+      P.states[i] = ns;
+      paint(i, ns, ns === "b" ? VAL[i] : "");
+    } else if (ns === "b") {
+      paint(i, ns, VAL[i]); // 错字换成了另一个错字,更新回显
+    }
+  }
+
+  P.prevArr = VAL;
+  setCursor(VAL.length);
+  updateStats();
+
+  if (VAL.length === P.FLAT.length && P.states[P.FLAT.length - 1] === "o") {
+    endPractice("finished");
+  }
+}
+
+function fmtTime(ms) {
+  const s = Math.floor(ms / 1000);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+function fmtSpeed(v) {
+  if (!isFinite(v) || v <= 0) return "0";
+  return v < 10 ? v.toFixed(1) : String(Math.round(v));
+}
+
+function updateStats() {
+  if (!P) return;
+  const elapsed = P.start === null ? 0 : performance.now() - P.start;
+  if (P.limitMs && !P.done && elapsed >= P.limitMs) { endPractice("timeout"); return; }
+  const minutes = Math.max(elapsed, 3000) / 60000; // 前 3 秒钳制,避免瞬时数值爆表
+  $("#stSpeed").textContent = P.start === null ? "0" : fmtSpeed(P.correct / minutes);
+  $("#stAcc").textContent =
+    (P.everTyped ? Math.round((P.correct / P.everTyped) * 100) : 100) + "%";
+  $("#stTime").textContent =
+    fmtTime(P.limitMs ? Math.max(0, P.limitMs - elapsed) : elapsed);
+  $("#stProg").textContent = (P.startPos + P.prevArr.length) + "/" + P.fullLen;
+}
+
+function endPractice(reason) {
+  if (!P || P.done) return;
+  P.done = true;
+  if (P.timer) { clearInterval(P.timer); P.timer = null; }
+  hideEcho();
+  pbox.classList.remove("blurred");
+
+  let elapsed = P.start === null ? 0 : performance.now() - P.start;
+  if (reason === "timeout" && P.limitMs) elapsed = P.limitMs;
+  const minutes = elapsed / 60000;
+  const speed = minutes > 0 ? P.correct / minutes : 0;
+  const acc = P.everTyped ? P.correct / P.everTyped : 0;
+  const typed = P.prevArr.length;
+  const endPos = P.startPos + typed;
+  const finished = reason === "finished";
+  P.endPos = endPos;
+
+  P.result = {
+    title: P.title, matId: P.matId,
+    mode: P.limitMs ? "timed" : "free", planned: P.planned,
+    elapsedMs: Math.round(elapsed),
+    speed: Math.round(speed * 10) / 10,
+    acc: Math.round(acc * 1000) / 1000,
+    correct: P.correct, everTyped: P.everTyped, typed,
+    sessionTotal: P.FLAT.length, startPos: P.startPos, fullLen: P.fullLen,
+    finished,
+  };
+
+  $("#settleTitle").textContent =
+    finished ? "练习完成" : reason === "timeout" ? "时间到" : "练习结束";
+  const modeTxt = P.limitMs ? "定时 " + P.planned + " 分钟" : "不限时";
+  $("#settleMeta").textContent =
+    "《" + P.title + "》 · " + modeTxt + " · 全文 " + P.fullLen + " 字 · 本次打了 " + typed + " 字";
+  $("#rsSpeed").textContent = fmtSpeed(speed);
+  $("#rsAcc").textContent = Math.round(acc * 100) + "%";
+  $("#rsTime").textContent = fmtTime(elapsed);
+  $("#rsChars").textContent = String(P.correct);
+
+  // 进度保留:保存过的素材自动记录断点,打完全文则清除
+  const note = $("#settleProgressNote");
+  note.classList.add("hidden");
+  if (P.matId) {
+    if (finished) {
+      postJSON("/api/progress", { id: P.matId, pos: P.fullLen, total: P.fullLen })
+        .catch(() => {});
+    } else if (endPos > P.startPos) {
+      postJSON("/api/progress", { id: P.matId, pos: endPos, total: P.fullLen })
+        .then(() => {
+          note.textContent = "进度已保存到第 " + endPos + " 字(" +
+            Math.round((endPos / P.fullLen) * 100) + "%),下次可从素材库接续。";
+          note.classList.remove("hidden");
+        })
+        .catch(() => {});
+    }
+  } else if (!finished && endPos > P.startPos) {
+    note.textContent = "该文本未保存到素材库,进度不会保留。";
+    note.classList.remove("hidden");
+  }
+
+  $("#saveRecord").checked = true;
+  $("#settle").classList.remove("hidden");
+}
+
+async function maybeSaveRecord() {
+  if (!P || !P.result || P.recordSaved) return;
+  if (!$("#saveRecord").checked || !P.result.everTyped) return;
+  P.recordSaved = true;
+  try {
+    await postJSON("/api/records", P.result);
+  } catch (e) { /* 保存失败不阻塞返回 */ }
+}
+
+/* ---------- 输入事件:composition 正确处理 ---------- */
+
+ta.addEventListener("compositionstart", () => {
+  if (!P || P.done) return;
+  P.composing = true;
+});
+
+ta.addEventListener("compositionupdate", (e) => {
+  if (!P || P.done) return;
+  showEcho(e.data);
+});
+
+ta.addEventListener("compositionend", () => {
+  if (!P || P.done) return;
+  P.composing = false;
+  hideEcho();
+  sync();
+});
+
+ta.addEventListener("input", (e) => {
+  if (!P || P.done) return;
+  // 组合过程中的中间输入(拼音字母)不比对、不统计
+  if (e.isComposing || P.composing) return;
+  sync();
+});
+
+ta.addEventListener("paste", (e) => e.preventDefault());
+
+ta.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    if (P && !P.done) endPractice("manual");
+    return;
+  }
+  if (!P || P.done) return;
+  if (e.key === "Enter" && !P.composing) e.preventDefault();
+  if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "y")) e.preventDefault();
+});
+
+ta.addEventListener("blur", () => {
+  if (P && !P.done) pbox.classList.add("blurred");
+});
+
+ta.addEventListener("focus", () => pbox.classList.remove("blurred"));
+
+pbox.addEventListener("mousedown", (e) => {
+  if (e.target !== ta) {
+    e.preventDefault();
+    ta.focus();
+  }
+});
+
+/* 组合中的拼音回显,跟随光标 */
+function showEcho(s) {
+  const el = $("#imeEcho");
+  if (!s) { hideEcho(); return; }
+  el.textContent = s;
+  el.classList.remove("hidden");
+  const ref = P && P.cells[Math.min(P.cursor < 0 ? 0 : P.cursor, P.cells.length - 1)];
+  if (ref) {
+    el.style.left = ref.cell.offsetLeft + "px";
+    el.style.top = ref.cell.offsetTop + ref.cell.offsetHeight + 2 + "px";
+  }
+}
+
+function hideEcho() {
+  $("#imeEcho").classList.add("hidden");
+}
+
+$("#endBtn").addEventListener("click", () => endPractice("manual"));
+
+$("#againBtn").addEventListener("click", async () => {
+  await maybeSaveRecord();
+  $("#settle").classList.add("hidden");
+  const prog = P.endPos > 0 && P.endPos < P.fullLen
+    ? { pos: P.endPos, total: P.fullLen } : null;
+  openStartDialog({ title: P.title, text: P.text, matId: P.matId, progress: prog });
+});
+
+$("#settleHomeBtn").addEventListener("click", async () => {
+  await maybeSaveRecord();
+  $("#settle").classList.add("hidden");
+  if (P && P.timer) clearInterval(P.timer);
+  P = null;
+  ta.value = "";
+  await loadMaterials();
+  show("home");
+});
+
+/* ================= 历史成绩 ================= */
+
+let chartRecs = [];
+
+function fmtDateShort(ts) {
+  const d = new Date(ts);
+  return (d.getMonth() + 1) + "/" + d.getDate();
+}
+
+function fmtDateFull(ts) {
+  const d = new Date(ts);
+  return d.getFullYear() + "/" + (d.getMonth() + 1) + "/" + d.getDate() + " " +
+    d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+function esc(s) {
+  const d = document.createElement("div");
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+// y 轴上限取「好看的整数」:步长为 1/2/2.5/5 × 10^n,共 4 格
+function niceMax(v) {
+  if (v <= 0) return 10;
+  const raw = v / 4;
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  let step = 10 * pow;
+  for (const m of [1, 2, 2.5, 5, 10]) {
+    if (m * pow >= raw) { step = m * pow; break; }
+  }
+  return step * 4;
+}
+
+async function loadHistory() {
+  let items = [];
+  try {
+    items = (await api("/api/records")).items;
+  } catch (e) {
+    $("#chartHint").textContent = "加载失败:" + e.message;
+    return;
+  }
+  items.sort((a, b) => a.ts - b.ts);
+
+  const n = items.length;
+  $("#hsCount").textContent = String(n);
+  $("#hsBest").textContent = n ? fmtSpeed(Math.max(...items.map((r) => r.speed || 0))) : "0";
+  const last10 = items.slice(-10);
+  const avgSpeed = last10.length
+    ? last10.reduce((s, r) => s + (r.speed || 0), 0) / last10.length : 0;
+  const avgAcc = last10.length
+    ? last10.reduce((s, r) => s + (r.acc || 0), 0) / last10.length : 0;
+  $("#hsAvg").textContent = fmtSpeed(avgSpeed);
+  $("#hsAcc").textContent = Math.round(avgAcc * 100) + "%";
+
+  renderChart(items);
+  renderRecList(items.slice().reverse());
+  $("#recEmpty").classList.toggle("hidden", n > 0);
+}
+
+function renderChart(items) {
+  const box = $("#chartBox");
+  if (!items.length) {
+    box.innerHTML = "";
+    $("#chartHint").textContent = "";
+    return;
+  }
+  $("#chartHint").textContent =
+    items.length < 3 ? "多练几次,趋势会更明显" : "最近 " + Math.min(items.length, 60) + " 次";
+
+  const recs = items.slice(-60);
+  chartRecs = recs;
+  const W = 720, H = 220, L = 44, R = 16, T = 14, B = 26;
+  const pw = W - L - R, ph = H - T - B;
+  const top = niceMax(Math.max(...recs.map((r) => r.speed || 0), 10));
+  const x = (i) => (recs.length === 1 ? L + pw / 2 : L + (i / (recs.length - 1)) * pw);
+  const y = (v) => T + ph - (v / top) * ph;
+
+  let s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="速度趋势(字/分)">';
+  for (let k = 0; k <= 4; k++) {
+    const v = (top * k) / 4, yy = y(v);
+    s += '<line class="grid-line" x1="' + L + '" y1="' + yy + '" x2="' + (W - R) + '" y2="' + yy + '"/>';
+    s += '<text class="axis-label" x="' + (L - 8) + '" y="' + (yy + 4) + '" text-anchor="end">' + Math.round(v) + "</text>";
+  }
+  const lb = Math.max(1, Math.ceil(recs.length / 6));
+  recs.forEach((r, i) => {
+    if (i % lb === 0 || i === recs.length - 1) {
+      s += '<text class="axis-label" x="' + x(i).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle">' + fmtDateShort(r.ts) + "</text>";
+    }
+  });
+
+  const pts = recs.map((r, i) => [x(i), y(r.speed || 0)]);
+  if (pts.length > 1) {
+    const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+    s += '<path class="trend-area" d="' + line +
+      " L" + pts[pts.length - 1][0].toFixed(1) + " " + (T + ph) +
+      " L" + pts[0][0].toFixed(1) + " " + (T + ph) + ' Z"/>';
+    s += '<path class="trend-line" d="' + line + '"/>';
+  }
+  pts.forEach((p, i) => {
+    s += '<circle class="dot" cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3.5"/>';
+    s += '<circle class="hit" data-i="' + i + '" cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="12"/>';
+  });
+  s += "</svg>";
+  box.innerHTML = s;
+}
+
+$("#chartBox").addEventListener("mouseover", (e) => {
+  const t = e.target.closest(".hit");
+  if (!t) return;
+  const r = chartRecs[Number(t.dataset.i)];
+  if (!r) return;
+  const tip = $("#chartTip");
+  tip.innerHTML = "<b>" + fmtSpeed(r.speed || 0) + " 字/分</b> · " +
+    Math.round((r.acc || 0) * 100) + "%<br>" +
+    esc(r.title || "未命名素材") + "<br>" + fmtDateFull(r.ts);
+  tip.classList.remove("hidden");
+  const rect = t.getBoundingClientRect();
+  tip.style.left = rect.left + rect.width / 2 + "px";
+  tip.style.top = rect.top - 6 + "px";
+});
+
+$("#chartBox").addEventListener("mouseout", (e) => {
+  if (e.target.closest(".hit")) $("#chartTip").classList.add("hidden");
+});
+
+function renderRecList(items) {
+  const list = $("#recList");
+  list.innerHTML = "";
+  for (const r of items) {
+    const row = document.createElement("div");
+    row.className = "mat-item";
+
+    const info = document.createElement("div");
+    info.className = "mat-info";
+    const h = document.createElement("h3");
+    h.textContent = r.title || "未命名素材";
+    const p = document.createElement("p");
+    const modeTxt = r.mode === "timed" ? "定时 " + r.planned + " 分钟" : "不限时";
+    const scope = r.finished ? "打完全文" : "打了 " + (r.typed || 0) + " 字";
+    p.textContent = fmtDateFull(r.ts) + " · " + modeTxt + " · " + scope +
+      " · 用时 " + fmtTime(r.elapsedMs || 0);
+    info.append(h, p);
+
+    const actions = document.createElement("div");
+    actions.className = "mat-actions";
+    const nums = document.createElement("div");
+    nums.className = "rec-nums";
+    nums.innerHTML = "<span><b>" + fmtSpeed(r.speed || 0) + "</b><small>字/分</small></span>" +
+      "<span><b>" + Math.round((r.acc || 0) * 100) + "%</b><small>正确率</small></span>";
+    const del = document.createElement("button");
+    del.className = "btn small danger";
+    del.textContent = "删除";
+    del.addEventListener("click", async () => {
+      if (!confirm("删除这条练习记录?")) return;
+      try {
+        await api("/api/records/" + encodeURIComponent(r.id), { method: "DELETE" });
+        await loadHistory();
+      } catch (e) {
+        alert(e.message);
+      }
+    });
+    actions.append(nums, del);
+
+    row.append(info, actions);
+    list.appendChild(row);
+  }
+}
+
+/* ================= 初始化 ================= */
+
+api("/api/config")
+  .then((c) => $("#aiBtn").classList.toggle("hidden", !c.ai))
+  .catch(() => {});
+
+loadMaterials();
+show("home");

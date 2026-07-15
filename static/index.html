@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>打字练习 · 本地离线</title>
+<link rel="stylesheet" href="style.css">
+<script>
+/* 首帧前应用已保存的主题,避免闪烁 */
+(function () {
+  var t = localStorage.getItem("tp-theme") || localStorage.getItem("ziliu-theme");
+  if (t) document.documentElement.dataset.theme = t;
+})();
+</script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">打字练习<span class="brand-sub">本地离线 · 素材自备</span></div>
+  <nav class="topnav">
+    <button class="nav-btn active" id="navHome" type="button">素材库</button>
+    <button class="nav-btn" id="navHistory" type="button">历史成绩</button>
+  </nav>
+  <button class="btn ghost" id="themeBtn" type="button">深色</button>
+</header>
+
+<main class="wrap">
+
+  <!-- 首页:新建素材 + 素材库 -->
+  <section id="view-home">
+    <div class="card intake">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="url" type="button">网页抓取</button>
+        <button class="tab" data-tab="paste" type="button">粘贴文本</button>
+      </div>
+      <div class="pane" id="pane-url">
+        <div class="row">
+          <input id="urlInput" type="text" inputmode="url"
+                 placeholder="粘贴一篇文章的链接,例如 https://example.com/post">
+          <button class="btn primary" id="fetchBtn" type="button">抓取正文</button>
+        </div>
+        <p class="hint">正文提取与清洗均在本机完成,不上传任何内容。</p>
+      </div>
+      <div class="pane hidden" id="pane-paste">
+        <textarea id="pasteInput" rows="7"
+                  placeholder="粘贴 Markdown 或纯文本,清洗后即可练习"></textarea>
+        <div class="row end">
+          <button class="btn primary" id="cleanBtn" type="button">清洗文本</button>
+        </div>
+      </div>
+      <p class="error hidden" id="intakeError"></p>
+    </div>
+
+    <div class="lib">
+      <div class="lib-head">
+        <h2>素材库</h2>
+        <span class="muted" id="libCount"></span>
+      </div>
+      <div class="mat-list" id="matList"></div>
+      <p class="empty hidden" id="matEmpty">素材库还是空的。抓取一篇文章,或粘贴一段文本开始。</p>
+    </div>
+  </section>
+
+  <!-- 清洗预览 -->
+  <section id="view-preview" class="hidden">
+    <div class="view-nav">
+      <button class="btn ghost" id="prevBack" type="button">← 返回</button>
+    </div>
+    <div class="card">
+      <label class="field-label" for="titleInput">标题</label>
+      <input id="titleInput" class="title-input" placeholder="给这份素材起个名字">
+      <div class="preview-bar">
+        <label class="check">
+          <input type="checkbox" id="zhOnly" checked>只保留中文段落
+        </label>
+        <span class="muted" id="prevCount"></span>
+        <span class="spacer"></span>
+        <button class="btn small hidden" id="aiBtn" type="button">AI 深度清洗</button>
+      </div>
+      <textarea id="previewText" rows="14" spellcheck="false"></textarea>
+      <p class="hint">预览可直接编辑;切换"只保留中文段落"会从原始文本重新清洗,并覆盖手动改动。</p>
+      <p class="error hidden" id="prevError"></p>
+      <div class="row end gap">
+        <button class="btn" id="saveBtn" type="button">保存到素材库</button>
+        <button class="btn primary" id="practiceNowBtn" type="button">直接开练</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 历史成绩 -->
+  <section id="view-history" class="hidden">
+    <div class="stats hist-summary">
+      <div class="stat"><b id="hsCount">0</b><span>练习次数</span></div>
+      <div class="stat"><b id="hsBest">0</b><span>最佳字/分</span></div>
+      <div class="stat"><b id="hsAvg">0</b><span>近 10 次平均字/分</span></div>
+      <div class="stat"><b id="hsAcc">0%</b><span>近 10 次平均正确率</span></div>
+    </div>
+    <div class="card chart-card">
+      <div class="chart-head">
+        <h2>速度趋势(字/分)</h2>
+        <span class="muted" id="chartHint"></span>
+      </div>
+      <div id="chartBox"></div>
+      <div class="chart-tip hidden" id="chartTip"></div>
+    </div>
+    <div class="lib-head rec-head"><h2>全部记录</h2></div>
+    <div class="mat-list" id="recList"></div>
+    <p class="empty hidden" id="recEmpty">还没有练习记录。完成一次练习并保存成绩后,这里会出现趋势。</p>
+  </section>
+
+  <!-- 练习 -->
+  <section id="view-practice" class="hidden">
+    <div class="p-top">
+      <div class="p-title-wrap">
+        <div class="p-title" id="pTitle"></div>
+        <span class="muted" id="pMode"></span>
+      </div>
+      <button class="btn small" id="endBtn" type="button">结束练习</button>
+    </div>
+    <div class="stats">
+      <div class="stat"><b id="stSpeed">0</b><span>字/分</span></div>
+      <div class="stat"><b id="stAcc">100%</b><span>正确率</span></div>
+      <div class="stat"><b id="stTime">0:00</b><span id="stTimeLabel">用时</span></div>
+      <div class="stat"><b id="stProg">0/0</b><span>进度</span></div>
+    </div>
+    <div class="pbox" id="pbox">
+      <div class="ptext" id="ptext"></div>
+      <textarea id="hidta" autocomplete="off" autocapitalize="off" spellcheck="false"
+                aria-label="打字输入区"></textarea>
+      <div class="ime-echo hidden" id="imeEcho"></div>
+      <div class="focus-hint" id="focusHint">点击这里,继续输入</div>
+    </div>
+    <p class="p-hint">计时从第一个字上屏开始 · 打错的字会显示在目标字下方,可退格修正 · 按 Esc 结束练习</p>
+  </section>
+
+</main>
+
+<!-- 结算 -->
+<div class="overlay hidden" id="settle">
+  <div class="card settle-card">
+    <h2 id="settleTitle">练习完成</h2>
+    <p class="muted" id="settleMeta"></p>
+    <div class="settle-grid">
+      <div class="stat big"><b id="rsSpeed">0</b><span>字/分</span></div>
+      <div class="stat big"><b id="rsAcc">0%</b><span>正确率</span></div>
+      <div class="stat big"><b id="rsTime">0:00</b><span>用时</span></div>
+      <div class="stat big"><b id="rsChars">0</b><span>正确字数</span></div>
+    </div>
+    <p class="hint hidden" id="settleProgressNote"></p>
+    <label class="check settle-save">
+      <input type="checkbox" id="saveRecord" checked>保存本次成绩到历史
+    </label>
+    <p class="metric-note">口径:字/分 = 正确上屏字符数 ÷ 分钟;正确率 = 最终正确字符数 ÷ 总上屏字符数(退格修正前的错字仍计入分母);中文字符与标点各计 1 字;计时从第一个字上屏开始。</p>
+    <div class="row end gap">
+      <button class="btn" id="againBtn" type="button">再练一遍</button>
+      <button class="btn primary" id="settleHomeBtn" type="button">返回素材库</button>
+    </div>
+  </div>
+</div>
+
+<!-- 开练设置 -->
+<div class="overlay hidden" id="startDlg">
+  <div class="card settle-card">
+    <h2 id="sdTitle"></h2>
+    <p class="muted" id="sdMeta"></p>
+    <div class="sd-block hidden" id="sdResumeBlock">
+      <div class="field-label">从哪里开始</div>
+      <div class="chips" id="resumeChips"></div>
+    </div>
+    <div class="sd-block">
+      <div class="field-label">计时方式(时长选项可增删)</div>
+      <div class="chips" id="durChips"></div>
+      <div class="row chip-add hidden" id="durAddRow">
+        <input type="number" id="durAddInput" min="1" max="120" step="1" placeholder="分钟(1-120)">
+        <button class="btn small" id="durAddOk" type="button">添加</button>
+      </div>
+    </div>
+    <p class="hint" id="sdHint"></p>
+    <div class="row end gap">
+      <button class="btn" id="sdCancel" type="button">取消</button>
+      <button class="btn primary" id="sdStart" type="button">开始练习</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

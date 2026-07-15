@@ -1,0 +1,16 @@
+# 个人练习数据,只属于本机
+materials/
+records.json
+progress.json
+
+# 开发任务书(含个人背景描述,默认不公开;想公开可删掉这行)
+CLAUDE.md
+
+# Python
+__pycache__/
+*.py[cod]
+
+# 本地工具 / 编辑器配置
+.claude/
+.vscode/
+.idea/
