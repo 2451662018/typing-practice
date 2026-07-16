@@ -77,6 +77,58 @@ function isChineseLine(s) {
   return (z >= 4 && z / chars.length >= 0.25) || z >= 15;
 }
 
+/* ---------- 半角/全角标点转换 ---------- */
+
+const H2F_MAP = { ",": ",", ".": "。", "?": "?", "!": "!", ";": ";", ":": ":", "(": "(", ")": ")" };
+const F2H_MAP = {
+  ",": ",", "。": ".", "?": "?", "!": "!", ";": ";", ":": ":", "(": "(", ")": ")",
+  "、": ",", "“": '"', "”": '"', "‘": "'", "’": "'", "　": " ",
+};
+
+// 中文模式:与中文相邻的半角标点转为全角。数字里的小数点/千分位、
+// 纯英文片段内部的标点(前后都不是中文)保持原样。
+function toFullWidth(s) {
+  const arr = Array.from(s);
+  const nonSpace = (i, step) => {
+    let k = i + step;
+    while (k >= 0 && k < arr.length && arr[k] === " ") k += step;
+    return arr[k];
+  };
+  for (let i = 0; i < arr.length; i++) {
+    const full = H2F_MAP[arr[i]];
+    if (!full) continue;
+    const prev = nonSpace(i, -1), next = nonSpace(i, 1);
+    if ((prev && CJK_RE.test(prev)) || (next && CJK_RE.test(next))) arr[i] = full;
+  }
+  return arr.join("").replace(/ +([,。?!;:)])/g, "$1");
+}
+
+// 英文模式:全角标点转半角;被转换的标点若后面紧跟字母数字,按英文习惯补空格。
+// 原本就是半角的内容一律不动,避免误伤 3.14、U.S. 之类。
+function toHalfWidth(s) {
+  const arr = Array.from(s);
+  const out = [];
+  for (const [i, ch] of arr.entries()) {
+    const h = F2H_MAP[ch];
+    if (!h) { out.push(ch); continue; }
+    const prev = out.length ? out[out.length - 1] : "";
+    const next = arr[i + 1] || "";
+    if (h === "(") {
+      if (/[A-Za-z0-9]/.test(prev)) out.push(" "); // 左括号前补空格
+      out.push(h);
+      continue;
+    }
+    if (!"\"'".includes(h)) {
+      while (out.length && out[out.length - 1] === " ") out.pop(); // 标点前去空格
+    }
+    out.push(h);
+    // 标点后按英文习惯补空格;数字之间的逗号/句点(如 1,000、3.14)除外
+    const between = /[0-9]/.test(prev) && /[0-9]/.test(next) && (h === "," || h === ".");
+    if (/[A-Za-z0-9]/.test(next) && !between && !"\"'".includes(h)) out.push(" ");
+  }
+  return out.join("").replace(/ {2,}/g, " ");
+}
+
 function smartJoin(parts) {
   let out = "";
   for (const p of parts) {
@@ -88,7 +140,8 @@ function smartJoin(parts) {
   return out;
 }
 
-function cleanText(raw, onlyZh) {
+function cleanText(raw, opts) {
+  const { lang = "zh", only = false } = opts || {};
   let t = String(raw || "")
     .replace(/\r\n?/g, "\n")
     .replace(/[​‌‍﻿]/g, "");
@@ -125,8 +178,9 @@ function cleanText(raw, onlyZh) {
   for (const s of lines) {
     if (!s) { kept.push(""); continue; }
     if (/^[-=_*·•~+:\s]{3,}$/.test(s)) continue; // 分隔线 / 表格分隔行
-    if (onlyZh && !isChineseLine(s)) continue;
-    kept.push(s);
+    if (only && lang === "zh" && !isChineseLine(s)) continue;
+    if (only && lang === "en" && isChineseLine(s)) continue;
+    kept.push(only ? (lang === "zh" ? toFullWidth(s) : toHalfWidth(s)) : s);
   }
 
   // 组段:连续非空行合为一段
@@ -183,24 +237,59 @@ $("#cleanBtn").addEventListener("click", () => {
   const raw = $("#pasteInput").value;
   if (!raw.trim()) { intakeError("请先粘贴文本"); return; }
   intakeError("");
-  const firstLine = (cleanText(raw, false).split("\n")[0] || "").slice(0, 20);
+  const firstLine = (cleanText(raw).split("\n")[0] || "").slice(0, 20);
   openPreview(firstLine || "粘贴素材", raw);
 });
 
 /* ================= 预览与清洗 ================= */
 
-let previewState = { raw: "", title: "" };
+let previewState = { raw: "", title: "", lang: "zh" };
+
+// 中文字符占比 >= 30% 视为中文文本(中文里夹英文术语仍算中文)
+function detectTextLang(str) {
+  let cjk = 0, tot = 0;
+  for (const c of str) {
+    if (/\s/.test(c)) continue;
+    tot++;
+    if (CJK_RE.test(c)) cjk++;
+    if (tot >= 4000) break; // 采样前 4000 个字符足够判定
+  }
+  return tot && cjk / tot >= 0.3 ? "zh" : "en";
+}
 
 function openPreview(title, raw) {
-  previewState = { raw, title };
+  previewState = { raw, title, lang: detectTextLang(raw) };
   $("#titleInput").value = title;
   $("#prevError").classList.add("hidden");
+  renderPrevLang();
   runClean();
   show("preview");
 }
 
+function renderPrevLang() {
+  const box = $("#prevLangChips");
+  box.innerHTML = "";
+  for (const [val, label] of [["zh", "中文"], ["en", "英文"]]) {
+    const c = document.createElement("span");
+    c.className = "chip" + (previewState.lang === val ? " active" : "");
+    c.textContent = label;
+    c.addEventListener("click", () => {
+      if (previewState.lang === val) return;
+      previewState.lang = val;
+      renderPrevLang();
+      runClean();
+    });
+    box.appendChild(c);
+  }
+  $("#onlyLangLabel").textContent =
+    previewState.lang === "zh" ? "只保留中文段落" : "只保留英文段落";
+}
+
 function runClean() {
-  $("#previewText").value = cleanText(previewState.raw, $("#zhOnly").checked);
+  $("#previewText").value = cleanText(previewState.raw, {
+    lang: previewState.lang,
+    only: $("#onlyLang").checked,
+  });
   updatePrevCount();
 }
 
@@ -208,7 +297,7 @@ function updatePrevCount() {
   $("#prevCount").textContent = "共 " + charCount($("#previewText").value) + " 字";
 }
 
-$("#zhOnly").addEventListener("change", runClean);
+$("#onlyLang").addEventListener("change", runClean);
 $("#previewText").addEventListener("input", updatePrevCount);
 $("#prevBack").addEventListener("click", () => show("home"));
 
@@ -262,34 +351,52 @@ $("#practiceNowBtn").addEventListener("click", () => {
 
 /* ================= 素材库 ================= */
 
+let libItems = [];
+
 async function loadMaterials() {
-  const list = $("#matList");
-  list.innerHTML = "";
-  let items = [];
   try {
-    items = (await api("/api/materials")).items;
+    libItems = (await api("/api/materials")).items;
   } catch (e) {
     $("#libCount").textContent = "加载失败:" + e.message;
     return;
   }
-  $("#libCount").textContent = items.length ? items.length + " 篇" : "";
-  $("#matEmpty").classList.toggle("hidden", items.length > 0);
+  renderLib();
+}
 
-  // 按语言分组:中英文素材都有时分节展示,只有一种时不加节标题
+// 素材库按语言标签页切换展示,记住上次选中的标签
+function renderLib() {
+  const items = libItems;
   const zh = items.filter((it) => it.lang !== "en");
   const en = items.filter((it) => it.lang === "en");
-  const groups = (zh.length && en.length)
-    ? [["中文", zh], ["英文", en]]
-    : [[null, items]];
-  for (const [label, groupItems] of groups) {
-    if (label) {
-      const h = document.createElement("div");
-      h.className = "mat-group";
-      h.textContent = label + "(" + groupItems.length + " 篇)";
-      list.appendChild(h);
+  let sel = localStorage.getItem("tp-lib-lang");
+  if (sel !== "zh" && sel !== "en") sel = null;
+  if (!sel) sel = (zh.length || !en.length) ? "zh" : "en";
+
+  const tabs = $("#libLangChips");
+  tabs.innerHTML = "";
+  if (items.length) {
+    for (const [val, label, arr] of [["zh", "中文", zh], ["en", "英文", en]]) {
+      const c = document.createElement("span");
+      c.className = "chip" + (sel === val ? " active" : "");
+      c.textContent = label + " " + arr.length;
+      c.addEventListener("click", () => {
+        localStorage.setItem("tp-lib-lang", val);
+        renderLib();
+      });
+      tabs.appendChild(c);
     }
-    for (const it of groupItems) list.appendChild(makeMatRow(it));
   }
+
+  const shown = sel === "en" ? en : zh;
+  $("#libCount").textContent = items.length ? items.length + " 篇" : "";
+  const list = $("#matList");
+  list.innerHTML = "";
+  for (const it of shown) list.appendChild(makeMatRow(it));
+  const empty = $("#matEmpty");
+  empty.classList.toggle("hidden", shown.length > 0);
+  empty.textContent = items.length
+    ? (sel === "en" ? "还没有英文素材。" : "还没有中文素材。")
+    : "素材库还是空的。抓取一篇文章,或粘贴一段文本开始。";
 }
 
 function makeMatRow(it) {
@@ -349,8 +456,8 @@ function makeMatRow(it) {
 /* ================= 开练设置(计时 + 接续进度) ================= */
 
 const DEFAULT_DURATIONS = [2, 5, 10, 15];
-const DEFAULT_SCHEMES = ["全拼", "双拼", "英文"];
-let pendingStart = null; // {title, text, matId, progress, flatLen, resume}
+const DEFAULT_SCHEMES = ["全拼", "双拼"]; // 英文素材自动标注「英文」,不在此列
+let pendingStart = null; // {title, text, matId, progress, flatLen, resume, lang}
 
 /* ---------- 输入方式标签(全拼/双拼/英文…,仅用于区分成绩) ---------- */
 
@@ -358,7 +465,8 @@ function getSchemes() {
   try {
     const arr = JSON.parse(localStorage.getItem("tp-schemes"));
     if (Array.isArray(arr)) {
-      const clean = arr.map((s) => String(s).trim()).filter((s) => s && s.length <= 8);
+      const clean = arr.map((s) => String(s).trim())
+        .filter((s) => s && s.length <= 8 && s !== "英文"); // 旧版曾有「英文」选项,现为自动
       return [...new Set(clean)];
     }
   } catch (e) { /* 忽略,回落默认 */ }
@@ -536,10 +644,13 @@ function openStartDialog({ title, text, matId, progress }) {
   // 进度必须和当前文本吻合才可接续
   const prog = progress && progress.total === flatLen &&
     progress.pos > 0 && progress.pos < flatLen ? progress : null;
-  pendingStart = { title, text, matId, progress: prog, flatLen, resume: !!prog };
+  const lang = detectTextLang(text);
+  pendingStart = { title, text, matId, progress: prog, flatLen, resume: !!prog, lang };
 
   $("#sdTitle").textContent = title;
-  $("#sdMeta").textContent = "共 " + flatLen + " 字";
+  $("#sdMeta").textContent = "共 " + flatLen + " 字 · " +
+    (lang === "en" ? "英文素材,按 WPM 计速,自动标注为「英文」" : "中文素材,按字/分计速");
+  $("#schemeBlock").classList.toggle("hidden", lang === "en");
   $("#sdResumeBlock").classList.toggle("hidden", !prog);
   renderResumeChips();
   $("#sdHint").textContent = matId
@@ -572,7 +683,7 @@ $("#sdStart").addEventListener("click", () => {
     matId: ps.matId,
     startPos,
     limitMin: limitMin > 0 ? limitMin : null,
-    scheme: getSelectedScheme(),
+    scheme: ps.lang === "en" ? "英文" : getSelectedScheme(),
   });
 });
 
@@ -1066,8 +1177,8 @@ function niceMax(v) {
   return step * 4;
 }
 
-let histItems = [];        // 全部记录,按时间升序
-let histFilter = "__all__"; // __all__ / 具体标签 / __none__(未标注)
+let histItems = [];   // 全部记录,按时间升序
+let histFilter = null; // 具体标签 / __none__(未标注)。中英文口径不同,必须按标签分开看
 
 async function loadHistory() {
   try {
@@ -1090,31 +1201,29 @@ function renderHistFilters() {
     if (r.scheme) { if (!schemes.includes(r.scheme)) schemes.push(r.scheme); }
     else hasNone = true;
   }
-  // 当前筛选项已无对应记录时回到「全部」
-  if (histFilter !== "__all__" &&
-      !(histFilter === "__none__" ? hasNone : schemes.includes(histFilter))) {
-    histFilter = "__all__";
-  }
-  if (!schemes.length && !hasNone) return; // 没有记录时不显示筛选行
+  const avail = hasNone ? [...schemes, "__none__"] : schemes;
+  if (!avail.length) { histFilter = null; return; }
+  // 优先沿用当前/上次的选择,失效则回落到第一个标签
+  const saved = localStorage.getItem("tp-hist-filter");
+  if (!avail.includes(histFilter)) histFilter = avail.includes(saved) ? saved : avail[0];
   const mk = (label, val) => {
     const c = document.createElement("span");
     c.className = "chip" + (histFilter === val ? " active" : "");
     c.textContent = label;
     c.addEventListener("click", () => {
       histFilter = val;
+      localStorage.setItem("tp-hist-filter", val);
       renderHistFilters();
       applyHistFilter();
     });
     box.appendChild(c);
   };
-  mk("全部", "__all__");
   for (const s of schemes) mk(s, s);
   if (hasNone) mk("未标注", "__none__");
 }
 
 function applyHistFilter() {
-  const items = histItems.filter((r) =>
-    histFilter === "__all__" ? true :
+  const items = !histFilter ? [] : histItems.filter((r) =>
     histFilter === "__none__" ? !r.scheme : r.scheme === histFilter);
 
   const n = items.length;

@@ -55,6 +55,8 @@
       <div class="lib-head">
         <h2>素材库</h2>
         <span class="muted" id="libCount"></span>
+        <span class="spacer"></span>
+        <div class="chips" id="libLangChips"></div>
       </div>
       <div class="mat-list" id="matList"></div>
       <p class="empty hidden" id="matEmpty">素材库还是空的。抓取一篇文章,或粘贴一段文本开始。</p>
@@ -70,15 +72,16 @@
       <label class="field-label" for="titleInput">标题</label>
       <input id="titleInput" class="title-input" placeholder="给这份素材起个名字">
       <div class="preview-bar">
+        <div class="chips" id="prevLangChips"></div>
         <label class="check">
-          <input type="checkbox" id="zhOnly" checked>只保留中文段落
+          <input type="checkbox" id="onlyLang" checked><span id="onlyLangLabel">只保留中文段落</span>
         </label>
         <span class="muted" id="prevCount"></span>
         <span class="spacer"></span>
         <button class="btn small hidden" id="aiBtn" type="button">AI 深度清洗</button>
       </div>
       <textarea id="previewText" rows="14" spellcheck="false"></textarea>
-      <p class="hint">预览可直接编辑;切换"只保留中文段落"会从原始文本重新清洗,并覆盖手动改动。</p>
+      <p class="hint">预览可直接编辑;切换语言或"只保留"开关会从原始文本重新清洗,并覆盖手动改动。勾选"只保留"时会顺带把标点转换为对应语言的半角/全角形式。</p>
       <p class="error hidden" id="prevError"></p>
       <div class="row end gap">
         <button class="btn" id="saveBtn" type="button">保存到素材库</button>
@@ -104,7 +107,7 @@
       <div id="chartBox"></div>
       <div class="chart-tip hidden" id="chartTip"></div>
     </div>
-    <div class="lib-head rec-head"><h2>全部记录</h2></div>
+    <div class="lib-head rec-head"><h2>记录</h2></div>
     <div class="mat-list" id="recList"></div>
     <p class="empty hidden" id="recEmpty">还没有练习记录。完成一次练习并保存成绩后,这里会出现趋势。</p>
   </section>
@@ -168,7 +171,7 @@
       <div class="field-label">从哪里开始</div>
       <div class="chips" id="resumeChips"></div>
     </div>
-    <div class="sd-block">
+    <div class="sd-block" id="schemeBlock">
       <div class="field-label">输入方式(仅作标签,用于区分历史成绩;选项可增删)</div>
       <div class="chips" id="schemeChips"></div>
       <div class="row chip-add hidden" id="schemeAddRow">
