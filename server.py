@@ -183,6 +183,18 @@ def ensure_materials():
         (MATERIALS_DIR / (SAMPLE_TITLE + ".txt")).write_text(SAMPLE_TEXT, encoding="utf-8")
 
 
+CJK_CHAR_RE = re.compile(
+    "[㐀-䶿一-鿿豈-﫿　-〿＀-￯]")
+
+
+def detect_lang(compact):
+    """中文字符占比 >= 30% 视为中文素材,否则视为英文(或其它拉丁文)素材。"""
+    if not compact:
+        return "zh"
+    cjk = len(CJK_CHAR_RE.findall(compact))
+    return "zh" if cjk / len(compact) >= 0.3 else "en"
+
+
 def list_materials():
     ensure_materials()
     progress = load_json_file(PROGRESS_FILE, {})
@@ -200,6 +212,7 @@ def list_materials():
             "chars": len(compact),
             "preview": compact[:80],
             "mtime": mtime,
+            "lang": detect_lang(compact),
             "progress": progress.get(p.name),
         })
     items.sort(key=lambda x: x["mtime"], reverse=True)
@@ -228,7 +241,7 @@ def clear_progress(mat_id):
 
 RECORD_FIELDS = {
     "title": str, "matId": (str, type(None)), "scheme": (str, type(None)),
-    "mode": str, "planned": (int, float, type(None)),
+    "unit": (str, type(None)), "mode": str, "planned": (int, float, type(None)),
     "elapsedMs": (int, float), "speed": (int, float), "acc": (int, float),
     "correct": (int, float), "everTyped": (int, float), "typed": (int, float),
     "sessionTotal": (int, float), "startPos": (int, float), "fullLen": (int, float),

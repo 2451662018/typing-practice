@@ -274,7 +274,25 @@ async function loadMaterials() {
   }
   $("#libCount").textContent = items.length ? items.length + " 篇" : "";
   $("#matEmpty").classList.toggle("hidden", items.length > 0);
-  for (const it of items) {
+
+  // 按语言分组:中英文素材都有时分节展示,只有一种时不加节标题
+  const zh = items.filter((it) => it.lang !== "en");
+  const en = items.filter((it) => it.lang === "en");
+  const groups = (zh.length && en.length)
+    ? [["中文", zh], ["英文", en]]
+    : [[null, items]];
+  for (const [label, groupItems] of groups) {
+    if (label) {
+      const h = document.createElement("div");
+      h.className = "mat-group";
+      h.textContent = label + "(" + groupItems.length + " 篇)";
+      list.appendChild(h);
+    }
+    for (const it of groupItems) list.appendChild(makeMatRow(it));
+  }
+}
+
+function makeMatRow(it) {
     const row = document.createElement("div");
     row.className = "mat-item";
 
@@ -325,8 +343,7 @@ async function loadMaterials() {
     actions.append(goBtn, delBtn);
 
     row.append(info, actions);
-    list.appendChild(row);
-  }
+    return row;
 }
 
 /* ================= 开练设置(计时 + 接续进度) ================= */
@@ -573,6 +590,10 @@ const pbox = $("#pbox");
 
 let P = null; // 当前练习状态
 
+// 长文分屏渲染:一屏约多少字符。整篇渲染上万个格子会让每次按键的
+// 重排耗时暴涨(实测万字素材下打字明显卡顿),故只渲染光标所在屏。
+const PAGE_CHARS = 700;
+
 // 从整篇段落中切出 startPos(按码点)之后的剩余段落
 function sliceParas(paragraphs, startPos) {
   const out = [];
@@ -584,6 +605,66 @@ function sliceParas(paragraphs, startPos) {
     remain = 0;
   }
   return out;
+}
+
+// 中文字符占比 >= 30% 计字/分,否则按英文惯例计 WPM(5 字符 = 1 词)
+function detectUnit(FLAT) {
+  let cjk = 0, tot = 0;
+  for (const c of FLAT) {
+    if (/\s/.test(c)) continue;
+    tot++;
+    if (CJK_RE.test(c)) cjk++;
+  }
+  return tot && cjk / tot >= 0.3 ? "cpm" : "wpm";
+}
+
+function unitName(unit) {
+  return unit === "wpm" ? "WPM" : "字/分";
+}
+
+// 把每个段落切成 token:CJK 字符与空格各自成组,拉丁字母/数字/标点
+// 连成"词"。词在行尾不拆开换行,分屏也不会从词中间切开。
+function tokenizeParas(paragraphs) {
+  let idx = 0;
+  return paragraphs.map((para) => {
+    const toks = [];
+    let cur = null;
+    for (const ch of para) {
+      if (CJK_RE.test(ch) || ch === " ") {
+        toks.push({ chars: [ch], start: idx, word: false });
+        cur = null;
+      } else {
+        if (!cur) { cur = { chars: [], start: idx, word: true }; toks.push(cur); }
+        cur.chars.push(ch);
+      }
+      idx++;
+    }
+    return toks;
+  });
+}
+
+function paginate(paraToks, size, total) {
+  const pages = [];
+  let pageStart = 0, count = 0;
+  for (const para of paraToks) {
+    for (const tok of para) {
+      if (count >= size) {
+        pages.push({ start: pageStart, end: tok.start });
+        pageStart = tok.start;
+        count = 0;
+      }
+      count += tok.chars.length;
+    }
+  }
+  pages.push({ start: pageStart, end: total });
+  return pages;
+}
+
+function pageIndexFor(idx) {
+  for (let k = 0; k < P.pages.length; k++) {
+    if (idx < P.pages[k].end) return k;
+  }
+  return P.pages.length - 1;
 }
 
 function startPractice(title, text, opts) {
@@ -599,8 +680,11 @@ function startPractice(title, text, opts) {
   P = {
     title, text, paragraphs, FLAT,
     matId, startPos: pos, fullLen, scheme,
+    unit: detectUnit(FLAT),
     limitMs: limitMin ? limitMin * 60000 : null,
     planned: limitMin || null,
+    paraToks: null, pages: null, pageIdx: -1,
+    winStart: 0, winEnd: 0,
     cells: [],
     states: new Array(FLAT.length).fill("p"), // p 未打 / o 正确 / b 错误
     prevArr: [],
@@ -615,6 +699,8 @@ function startPractice(title, text, opts) {
     result: null,
     endPos: pos,
   };
+  P.paraToks = tokenizeParas(paragraphs);
+  P.pages = paginate(P.paraToks, PAGE_CHARS, FLAT.length);
 
   $("#pTitle").textContent = title;
   const modeParts = [];
@@ -623,7 +709,8 @@ function startPractice(title, text, opts) {
   if (pos > 0) modeParts.push("从第 " + (pos + 1) + " 字继续");
   $("#pMode").textContent = modeParts.join(" · ");
   $("#stTimeLabel").textContent = P.limitMs ? "剩余" : "用时";
-  buildPracticeDom();
+  $("#stSpeedLabel").textContent = unitName(P.unit);
+  buildWindow(0);
   ta.value = "";
   $("#stSpeed").textContent = "0";
   $("#stAcc").textContent = "100%";
@@ -637,32 +724,54 @@ function startPractice(title, text, opts) {
   ta.focus();
 }
 
-function buildPracticeDom() {
-  ptext.innerHTML = "";
+// 渲染第 pageIdx 屏(只建当前屏的格子),并重绘屏内已打过的部分
+function buildWindow(pageIdx) {
+  const pg = P.pages[pageIdx];
+  P.pageIdx = pageIdx;
+  P.winStart = pg.start;
+  P.winEnd = pg.end;
   P.cells = [];
+  P.cursor = -1;
+  ptext.innerHTML = "";
   const frag = document.createDocumentFragment();
-  for (const para of P.paragraphs) {
+  for (const para of P.paraToks) {
+    const toks = para.filter((t) => t.start >= pg.start && t.start < pg.end);
+    if (!toks.length) continue;
     const pEl = document.createElement("p");
     pEl.className = "line";
-    for (const ch of para) {
-      const cell = document.createElement("span");
-      cell.className = "cell";
-      const t = document.createElement("span");
-      t.className = "t";
-      t.textContent = ch;
-      const u = document.createElement("span");
-      u.className = "u";
-      cell.append(t, u);
-      pEl.appendChild(cell);
-      P.cells.push({ cell, u });
+    for (const tok of toks) {
+      let parent = pEl;
+      if (tok.word && tok.chars.length > 1) {
+        parent = document.createElement("span");
+        parent.className = "word";
+        pEl.appendChild(parent);
+      }
+      for (const ch of tok.chars) {
+        const cell = document.createElement("span");
+        cell.className = "cell";
+        const t = document.createElement("span");
+        t.className = "t";
+        t.textContent = ch;
+        const u = document.createElement("span");
+        u.className = "u";
+        cell.append(t, u);
+        parent.appendChild(cell);
+        P.cells.push({ cell, u });
+      }
     }
     frag.appendChild(pEl);
   }
   ptext.appendChild(frag);
+  const painted = Math.min(P.prevArr.length, pg.end);
+  for (let i = pg.start; i < painted; i++) {
+    paint(i, P.states[i], P.states[i] === "b" ? P.prevArr[i] : "");
+  }
+  pbox.scrollTop = 0;
 }
 
 function paint(i, state, uChar) {
-  const c = P.cells[i];
+  if (i < P.winStart || i >= P.winEnd) return; // 不在当前屏,翻屏时会重绘
+  const c = P.cells[i - P.winStart];
   if (!c) return;
   c.cell.classList.toggle("ok", state === "o");
   c.cell.classList.toggle("bad", state === "b");
@@ -670,12 +779,17 @@ function paint(i, state, uChar) {
 }
 
 function setCursor(idx) {
-  if (P.cursor >= 0 && P.cells[P.cursor]) P.cells[P.cursor].cell.classList.remove("cursor");
+  const pi = pageIndexFor(idx);
+  if (pi !== P.pageIdx) buildWindow(pi);
+  if (P.cursor >= 0) {
+    const prev = P.cells[P.cursor - P.winStart];
+    if (prev) prev.cell.classList.remove("cursor");
+  }
   P.cursor = idx;
-  const cell = P.cells[idx];
-  if (cell) cell.cell.classList.add("cursor");
+  const cur = P.cells[idx - P.winStart];
+  if (cur) cur.cell.classList.add("cursor");
   // 让隐藏输入框跟随光标,使输入法候选窗出现在正在打的位置附近
-  const ref = P.cells[Math.min(idx, P.cells.length - 1)];
+  const ref = P.cells[Math.max(0, Math.min(idx - P.winStart, P.cells.length - 1))];
   if (ref) {
     ta.style.left = ref.cell.offsetLeft + "px";
     ta.style.top = ref.cell.offsetTop + "px";
@@ -745,7 +859,8 @@ function updateStats() {
   const elapsed = P.start === null ? 0 : performance.now() - P.start;
   if (P.limitMs && !P.done && elapsed >= P.limitMs) { endPractice("timeout"); return; }
   const minutes = Math.max(elapsed, 3000) / 60000; // 前 3 秒钳制,避免瞬时数值爆表
-  $("#stSpeed").textContent = P.start === null ? "0" : fmtSpeed(P.correct / minutes);
+  const div = P.unit === "wpm" ? 5 : 1;
+  $("#stSpeed").textContent = P.start === null ? "0" : fmtSpeed(P.correct / div / minutes);
   $("#stAcc").textContent =
     (P.everTyped ? Math.round((P.correct / P.everTyped) * 100) : 100) + "%";
   $("#stTime").textContent =
@@ -764,7 +879,7 @@ function endPractice(reason) {
   if (reason === "timeout" && P.limitMs) elapsed = P.limitMs;
   // 与实时显示同口径:不足 3 秒按 3 秒算,避免极短练习出现无意义的天文数字
   const minutes = elapsed > 0 ? Math.max(elapsed, 3000) / 60000 : 0;
-  const speed = minutes > 0 ? P.correct / minutes : 0;
+  const speed = minutes > 0 ? P.correct / (P.unit === "wpm" ? 5 : 1) / minutes : 0;
   const acc = P.everTyped ? P.correct / P.everTyped : 0;
   const typed = P.prevArr.length;
   const endPos = P.startPos + typed;
@@ -772,7 +887,7 @@ function endPractice(reason) {
   P.endPos = endPos;
 
   P.result = {
-    title: P.title, matId: P.matId, scheme: P.scheme,
+    title: P.title, matId: P.matId, scheme: P.scheme, unit: P.unit,
     mode: P.limitMs ? "timed" : "free", planned: P.planned,
     elapsedMs: Math.round(elapsed),
     speed: Math.round(speed * 10) / 10,
@@ -789,6 +904,7 @@ function endPractice(reason) {
     "《" + P.title + "》 · " + (P.scheme ? P.scheme + " · " : "") + modeTxt +
     " · 全文 " + P.fullLen + " 字 · 本次打了 " + typed + " 字";
   $("#rsSpeed").textContent = fmtSpeed(speed);
+  $("#rsSpeedLabel").textContent = unitName(P.unit);
   $("#rsAcc").textContent = Math.round(acc * 100) + "%";
   $("#rsTime").textContent = fmtTime(elapsed);
   $("#rsChars").textContent = String(P.correct);
@@ -885,7 +1001,8 @@ function showEcho(s) {
   if (!s) { hideEcho(); return; }
   el.textContent = s;
   el.classList.remove("hidden");
-  const ref = P && P.cells[Math.min(P.cursor < 0 ? 0 : P.cursor, P.cells.length - 1)];
+  const ref = P && P.cells[
+    Math.max(0, Math.min((P.cursor < 0 ? 0 : P.cursor) - P.winStart, P.cells.length - 1))];
   if (ref) {
     el.style.left = ref.cell.offsetLeft + "px";
     el.style.top = ref.cell.offsetTop + ref.cell.offsetHeight + 2 + "px";
@@ -1001,6 +1118,11 @@ function applyHistFilter() {
     histFilter === "__none__" ? !r.scheme : r.scheme === histFilter);
 
   const n = items.length;
+  const units = new Set(items.map((r) => unitName(r.unit)));
+  const uLabel = units.size === 1 ? [...units][0] : units.size ? "字/分·WPM" : "字/分";
+  $("#hsBestLabel").textContent = "最佳" + uLabel;
+  $("#hsAvgLabel").textContent = "近 10 次平均" + uLabel;
+  $("#chartTitle").textContent = "速度趋势(" + uLabel + ")";
   $("#hsCount").textContent = String(n);
   $("#hsBest").textContent = n ? fmtSpeed(Math.max(...items.map((r) => r.speed || 0))) : "0";
   const last10 = items.slice(-10);
@@ -1069,7 +1191,7 @@ $("#chartBox").addEventListener("mouseover", (e) => {
   const r = chartRecs[Number(t.dataset.i)];
   if (!r) return;
   const tip = $("#chartTip");
-  tip.innerHTML = "<b>" + fmtSpeed(r.speed || 0) + " 字/分</b> · " +
+  tip.innerHTML = "<b>" + fmtSpeed(r.speed || 0) + " " + unitName(r.unit) + "</b> · " +
     Math.round((r.acc || 0) * 100) + "%" +
     (r.scheme ? " · " + esc(r.scheme) : "") + "<br>" +
     esc(r.title || "未命名素材") + "<br>" + fmtDateFull(r.ts);
@@ -1105,7 +1227,7 @@ function renderRecList(items) {
     actions.className = "mat-actions";
     const nums = document.createElement("div");
     nums.className = "rec-nums";
-    nums.innerHTML = "<span><b>" + fmtSpeed(r.speed || 0) + "</b><small>字/分</small></span>" +
+    nums.innerHTML = "<span><b>" + fmtSpeed(r.speed || 0) + "</b><small>" + unitName(r.unit) + "</small></span>" +
       "<span><b>" + Math.round((r.acc || 0) * 100) + "%</b><small>正确率</small></span>";
     const del = document.createElement("button");
     del.className = "btn small danger";

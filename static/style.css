@@ -590,6 +590,16 @@ textarea { width: 100%; resize: vertical; line-height: 1.7; }
 .chip-add { margin-top: 10px; }
 .chip-add input { width: 130px; padding: 5px 10px; font-size: 13.5px; }
 
+/* 英文单词整体换行,不在词中间截断 */
+.word { display: inline-flex; }
+
+.mat-group {
+  margin: 18px 2px 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
 /* ---------- 素材进度 ---------- */
 .mat-progress {
   display: flex;

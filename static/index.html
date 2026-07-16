@@ -92,13 +92,13 @@
     <div class="chips hist-filters" id="histFilters"></div>
     <div class="stats hist-summary">
       <div class="stat"><b id="hsCount">0</b><span>练习次数</span></div>
-      <div class="stat"><b id="hsBest">0</b><span>最佳字/分</span></div>
-      <div class="stat"><b id="hsAvg">0</b><span>近 10 次平均字/分</span></div>
+      <div class="stat"><b id="hsBest">0</b><span id="hsBestLabel">最佳字/分</span></div>
+      <div class="stat"><b id="hsAvg">0</b><span id="hsAvgLabel">近 10 次平均字/分</span></div>
       <div class="stat"><b id="hsAcc">0%</b><span>近 10 次平均正确率</span></div>
     </div>
     <div class="card chart-card">
       <div class="chart-head">
-        <h2>速度趋势(字/分)</h2>
+        <h2 id="chartTitle">速度趋势(字/分)</h2>
         <span class="muted" id="chartHint"></span>
       </div>
       <div id="chartBox"></div>
@@ -119,7 +119,7 @@
       <button class="btn small" id="endBtn" type="button">结束练习</button>
     </div>
     <div class="stats">
-      <div class="stat"><b id="stSpeed">0</b><span>字/分</span></div>
+      <div class="stat"><b id="stSpeed">0</b><span id="stSpeedLabel">字/分</span></div>
       <div class="stat"><b id="stAcc">100%</b><span>正确率</span></div>
       <div class="stat"><b id="stTime">0:00</b><span id="stTimeLabel">用时</span></div>
       <div class="stat"><b id="stProg">0/0</b><span>进度</span></div>
@@ -142,7 +142,7 @@
     <h2 id="settleTitle">练习完成</h2>
     <p class="muted" id="settleMeta"></p>
     <div class="settle-grid">
-      <div class="stat big"><b id="rsSpeed">0</b><span>字/分</span></div>
+      <div class="stat big"><b id="rsSpeed">0</b><span id="rsSpeedLabel">字/分</span></div>
       <div class="stat big"><b id="rsAcc">0%</b><span>正确率</span></div>
       <div class="stat big"><b id="rsTime">0:00</b><span>用时</span></div>
       <div class="stat big"><b id="rsChars">0</b><span>正确字数</span></div>
@@ -151,7 +151,7 @@
     <label class="check settle-save">
       <input type="checkbox" id="saveRecord" checked>保存本次成绩到历史
     </label>
-    <p class="metric-note">口径:字/分 = 正确上屏字符数 ÷ 分钟;正确率 = 最终正确字符数 ÷ 总上屏字符数(退格修正前的错字仍计入分母);中文字符与标点各计 1 字;计时从第一个字上屏开始。</p>
+    <p class="metric-note">口径:中文素材计字/分 = 正确上屏字符数 ÷ 分钟(中文字符与标点各计 1 字);英文素材(中文字符占比低于 30%)计 WPM = 正确字符数 ÷ 5 ÷ 分钟,与 monkeytype 等一致;正确率 = 最终正确字符数 ÷ 总上屏字符数(退格修正前的错字仍计入分母);计时从第一个字上屏开始,不足 3 秒按 3 秒计。</p>
     <div class="row end gap">
       <button class="btn" id="againBtn" type="button">再练一遍</button>
       <button class="btn primary" id="settleHomeBtn" type="button">返回素材库</button>
