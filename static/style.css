@@ -620,6 +620,9 @@ textarea { width: 100%; resize: vertical; line-height: 1.7; }
 }
 
 /* ---------- 历史成绩 ---------- */
+.hist-filters { margin-bottom: 14px; }
+.hist-filters:empty { display: none; }
+
 .hist-summary { margin-bottom: 14px; }
 
 .chart-card { margin-bottom: 24px; }

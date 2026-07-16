@@ -227,7 +227,8 @@ def clear_progress(mat_id):
 # ---------- 历史成绩 ----------
 
 RECORD_FIELDS = {
-    "title": str, "matId": (str, type(None)), "mode": str, "planned": (int, float, type(None)),
+    "title": str, "matId": (str, type(None)), "scheme": (str, type(None)),
+    "mode": str, "planned": (int, float, type(None)),
     "elapsedMs": (int, float), "speed": (int, float), "acc": (int, float),
     "correct": (int, float), "everTyped": (int, float), "typed": (int, float),
     "sessionTotal": (int, float), "startPos": (int, float), "fullLen": (int, float),

@@ -332,7 +332,83 @@ async function loadMaterials() {
 /* ================= 开练设置(计时 + 接续进度) ================= */
 
 const DEFAULT_DURATIONS = [2, 5, 10, 15];
-let pendingStart = null; // {title, text, matId, progress, flatLen}
+const DEFAULT_SCHEMES = ["全拼", "双拼", "英文"];
+let pendingStart = null; // {title, text, matId, progress, flatLen, resume}
+
+/* ---------- 输入方式标签(全拼/双拼/英文…,仅用于区分成绩) ---------- */
+
+function getSchemes() {
+  try {
+    const arr = JSON.parse(localStorage.getItem("tp-schemes"));
+    if (Array.isArray(arr)) {
+      const clean = arr.map((s) => String(s).trim()).filter((s) => s && s.length <= 8);
+      return [...new Set(clean)];
+    }
+  } catch (e) { /* 忽略,回落默认 */ }
+  return DEFAULT_SCHEMES.slice();
+}
+
+function setSchemes(arr) {
+  localStorage.setItem("tp-schemes", JSON.stringify(arr));
+}
+
+function getSelectedScheme() {
+  const list = getSchemes();
+  const v = localStorage.getItem("tp-scheme-sel");
+  if (v && list.includes(v)) return v;
+  return list[0] || null; // 列表被删空时不打标签
+}
+
+function selectScheme(v) {
+  localStorage.setItem("tp-scheme-sel", v);
+  renderSchemeChips();
+}
+
+function renderSchemeChips() {
+  const box = $("#schemeChips");
+  box.innerHTML = "";
+  const sel = getSelectedScheme();
+
+  for (const name of getSchemes()) {
+    const chip = document.createElement("span");
+    chip.className = "chip" + (sel === name ? " active" : "");
+    chip.append(document.createTextNode(name));
+    const x = document.createElement("span");
+    x.className = "chip-x";
+    x.textContent = "×";
+    x.title = "删除该选项";
+    x.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSchemes(getSchemes().filter((s) => s !== name));
+      renderSchemeChips();
+    });
+    chip.appendChild(x);
+    chip.addEventListener("click", () => selectScheme(name));
+    box.appendChild(chip);
+  }
+
+  const add = document.createElement("span");
+  add.className = "chip chip-add-btn";
+  add.textContent = "+ 自定义";
+  add.addEventListener("click", () => {
+    $("#schemeAddRow").classList.toggle("hidden");
+    $("#schemeAddInput").focus();
+  });
+  box.appendChild(add);
+}
+
+$("#schemeAddOk").addEventListener("click", () => {
+  const v = $("#schemeAddInput").value.trim();
+  if (!v || v.length > 8) return;
+  setSchemes([...new Set([...getSchemes(), v])]);
+  $("#schemeAddInput").value = "";
+  $("#schemeAddRow").classList.add("hidden");
+  selectScheme(v);
+});
+
+$("#schemeAddInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("#schemeAddOk").click();
+});
 
 function getDurations() {
   try {
@@ -453,6 +529,8 @@ function openStartDialog({ title, text, matId, progress }) {
     ? "计时从第一个字上屏开始;未打完时进度会自动保留,下次可接续。"
     : "计时从第一个字上屏开始;未保存到素材库的文本不会保留进度。";
   $("#durAddRow").classList.add("hidden");
+  $("#schemeAddRow").classList.add("hidden");
+  renderSchemeChips();
   renderDurChips();
   $("#startDlg").classList.remove("hidden");
 }
@@ -477,6 +555,7 @@ $("#sdStart").addEventListener("click", () => {
     matId: ps.matId,
     startPos,
     limitMin: limitMin > 0 ? limitMin : null,
+    scheme: getSelectedScheme(),
   });
 });
 
@@ -508,7 +587,7 @@ function sliceParas(paragraphs, startPos) {
 }
 
 function startPractice(title, text, opts) {
-  const { matId = null, startPos = 0, limitMin = null } = opts || {};
+  const { matId = null, startPos = 0, limitMin = null, scheme = null } = opts || {};
   const allParas = text.split(/\n+/).map((s) => s.trim()).filter(Boolean);
   const fullLen = Array.from(allParas.join("")).length;
   const pos = startPos > 0 && startPos < fullLen ? startPos : 0;
@@ -519,7 +598,7 @@ function startPractice(title, text, opts) {
   if (P && P.timer) clearInterval(P.timer);
   P = {
     title, text, paragraphs, FLAT,
-    matId, startPos: pos, fullLen,
+    matId, startPos: pos, fullLen, scheme,
     limitMs: limitMin ? limitMin * 60000 : null,
     planned: limitMin || null,
     cells: [],
@@ -539,6 +618,7 @@ function startPractice(title, text, opts) {
 
   $("#pTitle").textContent = title;
   const modeParts = [];
+  if (scheme) modeParts.push(scheme);
   if (P.limitMs) modeParts.push("定时 " + limitMin + " 分钟");
   if (pos > 0) modeParts.push("从第 " + (pos + 1) + " 字继续");
   $("#pMode").textContent = modeParts.join(" · ");
@@ -682,7 +762,8 @@ function endPractice(reason) {
 
   let elapsed = P.start === null ? 0 : performance.now() - P.start;
   if (reason === "timeout" && P.limitMs) elapsed = P.limitMs;
-  const minutes = elapsed / 60000;
+  // 与实时显示同口径:不足 3 秒按 3 秒算,避免极短练习出现无意义的天文数字
+  const minutes = elapsed > 0 ? Math.max(elapsed, 3000) / 60000 : 0;
   const speed = minutes > 0 ? P.correct / minutes : 0;
   const acc = P.everTyped ? P.correct / P.everTyped : 0;
   const typed = P.prevArr.length;
@@ -691,7 +772,7 @@ function endPractice(reason) {
   P.endPos = endPos;
 
   P.result = {
-    title: P.title, matId: P.matId,
+    title: P.title, matId: P.matId, scheme: P.scheme,
     mode: P.limitMs ? "timed" : "free", planned: P.planned,
     elapsedMs: Math.round(elapsed),
     speed: Math.round(speed * 10) / 10,
@@ -705,7 +786,8 @@ function endPractice(reason) {
     finished ? "练习完成" : reason === "timeout" ? "时间到" : "练习结束";
   const modeTxt = P.limitMs ? "定时 " + P.planned + " 分钟" : "不限时";
   $("#settleMeta").textContent =
-    "《" + P.title + "》 · " + modeTxt + " · 全文 " + P.fullLen + " 字 · 本次打了 " + typed + " 字";
+    "《" + P.title + "》 · " + (P.scheme ? P.scheme + " · " : "") + modeTxt +
+    " · 全文 " + P.fullLen + " 字 · 本次打了 " + typed + " 字";
   $("#rsSpeed").textContent = fmtSpeed(speed);
   $("#rsAcc").textContent = Math.round(acc * 100) + "%";
   $("#rsTime").textContent = fmtTime(elapsed);
@@ -867,15 +949,56 @@ function niceMax(v) {
   return step * 4;
 }
 
+let histItems = [];        // 全部记录,按时间升序
+let histFilter = "__all__"; // __all__ / 具体标签 / __none__(未标注)
+
 async function loadHistory() {
-  let items = [];
   try {
-    items = (await api("/api/records")).items;
+    histItems = (await api("/api/records")).items;
   } catch (e) {
     $("#chartHint").textContent = "加载失败:" + e.message;
     return;
   }
-  items.sort((a, b) => a.ts - b.ts);
+  histItems.sort((a, b) => a.ts - b.ts);
+  renderHistFilters();
+  applyHistFilter();
+}
+
+function renderHistFilters() {
+  const box = $("#histFilters");
+  box.innerHTML = "";
+  const schemes = [];
+  let hasNone = false;
+  for (const r of histItems) {
+    if (r.scheme) { if (!schemes.includes(r.scheme)) schemes.push(r.scheme); }
+    else hasNone = true;
+  }
+  // 当前筛选项已无对应记录时回到「全部」
+  if (histFilter !== "__all__" &&
+      !(histFilter === "__none__" ? hasNone : schemes.includes(histFilter))) {
+    histFilter = "__all__";
+  }
+  if (!schemes.length && !hasNone) return; // 没有记录时不显示筛选行
+  const mk = (label, val) => {
+    const c = document.createElement("span");
+    c.className = "chip" + (histFilter === val ? " active" : "");
+    c.textContent = label;
+    c.addEventListener("click", () => {
+      histFilter = val;
+      renderHistFilters();
+      applyHistFilter();
+    });
+    box.appendChild(c);
+  };
+  mk("全部", "__all__");
+  for (const s of schemes) mk(s, s);
+  if (hasNone) mk("未标注", "__none__");
+}
+
+function applyHistFilter() {
+  const items = histItems.filter((r) =>
+    histFilter === "__all__" ? true :
+    histFilter === "__none__" ? !r.scheme : r.scheme === histFilter);
 
   const n = items.length;
   $("#hsCount").textContent = String(n);
@@ -947,7 +1070,8 @@ $("#chartBox").addEventListener("mouseover", (e) => {
   if (!r) return;
   const tip = $("#chartTip");
   tip.innerHTML = "<b>" + fmtSpeed(r.speed || 0) + " 字/分</b> · " +
-    Math.round((r.acc || 0) * 100) + "%<br>" +
+    Math.round((r.acc || 0) * 100) + "%" +
+    (r.scheme ? " · " + esc(r.scheme) : "") + "<br>" +
     esc(r.title || "未命名素材") + "<br>" + fmtDateFull(r.ts);
   tip.classList.remove("hidden");
   const rect = t.getBoundingClientRect();
@@ -973,8 +1097,8 @@ function renderRecList(items) {
     const p = document.createElement("p");
     const modeTxt = r.mode === "timed" ? "定时 " + r.planned + " 分钟" : "不限时";
     const scope = r.finished ? "打完全文" : "打了 " + (r.typed || 0) + " 字";
-    p.textContent = fmtDateFull(r.ts) + " · " + modeTxt + " · " + scope +
-      " · 用时 " + fmtTime(r.elapsedMs || 0);
+    p.textContent = (r.scheme || "未标注") + " · " + fmtDateFull(r.ts) + " · " +
+      modeTxt + " · " + scope + " · 用时 " + fmtTime(r.elapsedMs || 0);
     info.append(h, p);
 
     const actions = document.createElement("div");

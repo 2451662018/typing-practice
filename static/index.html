@@ -89,6 +89,7 @@
 
   <!-- 历史成绩 -->
   <section id="view-history" class="hidden">
+    <div class="chips hist-filters" id="histFilters"></div>
     <div class="stats hist-summary">
       <div class="stat"><b id="hsCount">0</b><span>练习次数</span></div>
       <div class="stat"><b id="hsBest">0</b><span>最佳字/分</span></div>
@@ -166,6 +167,14 @@
     <div class="sd-block hidden" id="sdResumeBlock">
       <div class="field-label">从哪里开始</div>
       <div class="chips" id="resumeChips"></div>
+    </div>
+    <div class="sd-block">
+      <div class="field-label">输入方式(仅作标签,用于区分历史成绩;选项可增删)</div>
+      <div class="chips" id="schemeChips"></div>
+      <div class="row chip-add hidden" id="schemeAddRow">
+        <input type="text" id="schemeAddInput" maxlength="8" placeholder="如:五笔">
+        <button class="btn small" id="schemeAddOk" type="button">添加</button>
+      </div>
     </div>
     <div class="sd-block">
       <div class="field-label">计时方式(时长选项可增删)</div>
